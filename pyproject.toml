@@ -1,0 +1,20 @@
+[project]
+name = "ai-learning-7dec"
+version = "0.1.0"
+description = "Learning Ai"
+readme = "README.md"
+authors = [
+    { name = "rutubhimani252525@gmail.com", email = "rutubhimani252525@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "openai>=3.65.0",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+ai-learning-7dec = "ai_learning_7dec:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
