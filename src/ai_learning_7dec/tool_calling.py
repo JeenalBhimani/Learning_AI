@@ -132,6 +132,8 @@ def chat(question: str, max_steps: int = 5) -> str:
             temperature=0,
         )
         msg = response.choices[0].message
+        # Only print the message at this point.
+        print(f"AI:   {msg}")
 
         # No tool requested -> this is the final answer
         if not msg.tool_calls:
@@ -195,15 +197,15 @@ DEMO_QUESTIONS = [
 
 
 def main() -> None:
-    demo_function_offline()
-    # for i, question in enumerate(DEMO_QUESTIONS, start=1):
-    #     print("\n" + "=" * 70)
-    #     print(f"DEMO {i}")
-    #     print("=" * 70)
-    #     try:
-    #         chat(question)
-    #     except Exception as e:  # never crash the whole demo
-    #         print(f"⚠️  {type(e).__name__}: {e}")
+    # demo_function_offline()
+    for i, question in enumerate(DEMO_QUESTIONS, start=1):
+        print("\n" + "=" * 70)
+        print(f"DEMO {i}")
+        print("=" * 70)
+        try:
+            chat(question)
+        except Exception as e:  # never crash the whole demo
+            print(f"⚠️  {type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":
