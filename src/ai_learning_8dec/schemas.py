@@ -15,6 +15,7 @@ from ai_learning_8dec.config import (
     MAX_SUMMARY_CHARS,
     MAX_TXN_MONTHS,
 )
+from ai_learning_9dec.retrieve import DEFAULT_K, MAX_K
 
 
 class ToolArgs(BaseModel):
@@ -59,3 +60,19 @@ class DraftCreditMemoArgs(ToolArgs):
     def lowercase_recommendation(cls, value: Any) -> Any:
         """Accept 'Approve' or ' REVIEW ' as well as 'approve'."""
         return value.strip().lower() if isinstance(value, str) else value
+
+
+# Day 3: search_policy (see ai_learning_9dec/retrieve.py)
+class SearchPolicyArgs(ToolArgs):
+    query: str = Field(
+        min_length=3,
+        max_length=500,
+        description="A plain-English question about lending policy, "
+        "e.g. 'maximum DSR allowed' or 'how many bounced EMIs are a red flag'.",
+    )
+    k: int = Field(
+        default=DEFAULT_K,
+        ge=1,
+        le=MAX_K,
+        description=f"How many policy chunks to return, 1 to {MAX_K}. Default {DEFAULT_K}.",
+    )

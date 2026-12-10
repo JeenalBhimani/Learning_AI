@@ -14,3 +14,39 @@
 4. **Log every step** to `agent_logs` (tool, input, output, tokens, time) grouped by `run_id`, so we can see later exactly why the agent made a decision. Logging must never stop the agent.
 5. **Seed data with known-bad cases** (bounced EMIs, irregular income, high debt) lets us test the agent: application 207 has 2 bounces, so the agent should say "review", not "approve". Fixed random seeds make the data the same on every run.
 6. **Reuse one database connection**: opening a new Supabase connection takes 200-500 ms, so one shared connection makes each step much faster.
+
+# ai learning_9dec (Day 3: RAG over lending policy documents)
+
+1. **RAG (Retrieval-Augmented Generation)** means fetching only the relevant policy text at question time (`search_policy`) instead of putting every document into the prompt. The agent then answers from that text and cites it.
+2. **Embeddings** turn text into a list of numbers (768 numbers = 768 **dims**) where similar meanings sit close together. The question and the chunks must use the **same model and the same dims**, otherwise they cannot be compared. That is why `retrieve.py` imports `embed` from `ingest.py`.
+3. **Chunking** splits the policies into pieces. We split by `## ` heading first (one rule per chunk) and only cut a section if it is over ~500 tokens, with 50 tokens of overlap so no sentence is cut in half. Result: 28 chunks.
+4. **Metadata** (`source` file and `heading`) is stored with each chunk, so every finding can be cited as `[01_eligibility.md – 1.1 Minimum credit score]`.
+5. **pgvector + cosine similarity**: `policy_chunks.embedding` is a `vector(768)` column, and `<=>` gives the cosine distance (similarity = 1 − distance). We return the top **k = 3** closest chunks. With only 28 rows we did not need a vector index; a real policy library would add one (HNSW) for speed.
+6. **Rules in code vs rules in documents**: hard number rules (credit score, loan amount, DSR, bounces...) are checked in Python by `check_hard_rules` (`hard_rules.py`), so they give the same answer every time. Judgement rules (Restaurant + red flag, cash-heavy income, documents, fair lending) come from the documents. A **safety lock** in `draft_credit_memo` refuses any recommendation looser than the code's result, e.g. "approve" for 207 is refused because credit score 607 < 650.
+7. **Grounding**: every finding in the memo names the policy section behind it, and the agent must not use limits from its own knowledge. `search_policy` drops matches below **0.65 similarity** and returns `no_policy_found`; the agent then replies `POLICY NOT FOUND` and leaves the decision to a human.
+8. **Done-when check**: application 207 has 2 bounced EMIs, and its memo flags it: "Bounce count 2 → review [04_red_flags.md – 4.1 Bounced EMIs]".
+
+## What failed when we tried to break it
+
+- **Search always returns something.** Before the 0.65 cut-off, "What is the maximum loan for a business with GST arrears?" (not in any policy) returned DSR and document chunks at 0.648, which looks relevant but is wrong. The agent could have "answered" with a real-looking citation.
+- **No perfect cut-off exists.** Covered questions scored 0.649–0.812 and uncovered ones 0.544–0.648. We chose 0.65 to lean safe: a missed match only sends the case to a human, a false match gives a wrong answer.
+- **The agent ignored the question.** Asked "207 has GST arrears, what is the maximum loan?", it just followed the memo steps and never searched for GST arrears. Fixed by telling the prompt to treat a policy question separately and to reply with the fixed phrase `POLICY NOT FOUND` (code can check a fixed phrase).
+- **Wrong chunk ranked first.** "What is the maximum DSR allowed?" returned **2.1 What DSR means** before **2.2 DSR including the new loan** (the real thresholds). With k = 1 the agent would have missed the rule.
+- **Grey areas.** "Can we lend to a crypto exchange?" is "not found", but §1.5 lists the eligible industries, so the policy partly answers it. The policy should say what happens to unlisted industries.
+- **The model skips details.** The memo for 207 left out the code's note "ask for extra documents (§3.4)" and cited headings without quoting the rule text.
+
+## Tuning (`tuning.py`: 12 questions with known correct sections, run in memory)
+
+| Chunking | Chunks | hit@1 | hit@3 | Policy tokens sent (k=3) |
+|---|---|---|---|---|
+| **By section, max 500 tokens (current)** | 28 | 83% | **100%** | 175 |
+| By section, tiny (30 tokens) | 66 | 92% | 92% | 91 |
+| Fixed 60 tokens, no headings | 35 | **25%** | 100% | 168 |
+| Fixed 250 tokens, no headings | 10 | 75% | 100% | 574 |
+| Whole file (1000 tokens) | 5 | 100% | 100% | **1079** |
+
+- **Headings matter more than size**: cutting every 60 tokens without headings dropped hit@1 to 25%.
+- **Small chunks are precise but lose context**: a 30-token piece can cut a rule like "≤ 40% meets / 40–55% review / > 55% reject" in half.
+- **Big chunks always match but cost ~6× more tokens** and cannot cite one exact section.
+- **k = 1 misses, k = 3 is enough, k = 8 only adds tokens.** We keep k = 3.
+- **Wording changes the score a lot**: "What is the maximum DSR allowed?" 0.662 (rank 2) vs "DSR including the new loan: what are the thresholds?" 0.790 (rank 1). "Which documents does the applicant need to submit?" scores 0.649, just under the cut-off, so good search phrases in the prompt matter.

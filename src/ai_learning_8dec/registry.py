@@ -22,14 +22,16 @@ from ai_learning_8dec.schemas import (
     ApplicationIdArgs,
     DraftCreditMemoArgs,
     GetTransactionsArgs,
+    SearchPolicyArgs,
     ToolArgs,
 )
 from ai_learning_8dec.tools import (
     compute_cashflow_metrics,
-    draft_credit_memo,
     get_application,
     get_transactions,
 )
+from ai_learning_9dec.hard_rules import check_hard_rules, guarded_draft_credit_memo
+from ai_learning_9dec.retrieve import search_policy
 
 # Schema keys some providers (e.g. Gemini) reject or do not need
 _UNSUPPORTED_SCHEMA_KEYS = {"title", "default", "additionalProperties"}
@@ -113,10 +115,35 @@ _TOOL_LIST = [
         description=(
             "Save a DRAFT credit memo with your recommendation. It does not approve "
             "or reject the loan; a human underwriter makes the final decision. Call "
-            "this once, at the end, after you have the metrics."
+            "this once, at the end, after you have the metrics. It is refused if your "
+            "recommendation is looser than check_hard_rules allows."
         ),
         args_model=DraftCreditMemoArgs,
-        func=draft_credit_memo,
+        # Day 3: the hard rules are re-checked in code before anything is saved
+        func=guarded_draft_credit_memo,
+    ),
+    Tool(
+        name="search_policy",
+        description=(
+            "Search the bank's written lending policies (eligibility, DSR thresholds, "
+            "required documents, red flags, fair lending). Returns the top-k most "
+            "relevant policy chunks, each with its source file and heading. Use it "
+            "before deciding, and cite the source and heading in your memo."
+        ),
+        args_model=SearchPolicyArgs,
+        func=search_policy,
+    ),
+    Tool(
+        name="check_hard_rules",
+        description=(
+            "Run the bank's fixed numeric policy checks in code (credit score, years in "
+            "business, loan amount, tenure, industry, DSR, surplus cover, bounces, income "
+            "volatility, weak months, number of loans). Returns each rule's value, limit, "
+            "result (meets/review/reject) and citation, plus hard_rule_outcome. These "
+            "results are FINAL: do not re-judge them."
+        ),
+        args_model=ApplicationIdArgs,
+        func=check_hard_rules,
     ),
 ]
 
