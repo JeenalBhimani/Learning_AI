@@ -16,18 +16,23 @@ Everything else (the prompt, the model, the step limit, the logging and the
 console output) is unchanged, so both agents should give the same answers.
 
 Run from the project folder:
-    uv run python -m ai_learning_10dec.mcp_agent
+    uv run python -m ai_learning_10dec.mcp_agent          # starts server.py over stdio
+
+Use a running HTTP server instead (Day 5, e.g. on Render):
+    MCP_SERVER_URL=https://<app>.onrender.com/mcp uv run python -m ai_learning_10dec.mcp_agent
+    (MCP_API_KEY from .env / platform secrets is sent as the Bearer token)
 """
 
 import asyncio
 import json
+import os
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from fastmcp import Client
-from fastmcp.client.transports import StdioTransport
+from fastmcp.client.transports import StdioTransport, StreamableHttpTransport
 from mcp.types import CallToolResult, TextContent, Tool
 
 from ai_learning_7dec import MODEL, client as llm
@@ -38,15 +43,36 @@ from ai_learning_8dec.registry import _clean_schema, parse_arguments
 from ai_learning_8dec.tracing import log_step, ms_since
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step 1: how to start our MCP server (same command Claude Desktop uses)
+# Step 1: how to reach our MCP server
+#   MCP_SERVER_URL not set -> start server.py ourselves over stdio (local, as before)
+#   MCP_SERVER_URL set     -> connect to the running server over HTTP (Render),
+#                             sending MCP_API_KEY as "Authorization: Bearer <key>"
 # ─────────────────────────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parents[2]  # .../AI LEARNING 7DEC
 
-SERVER = StdioTransport(
-    command="uv",
-    args=["run", "python", "-m", "ai_learning_10dec.server"],
-    cwd=str(PROJECT_ROOT),  # so .env and the packages are found
-)
+# Render's free tier sleeps when idle and needs 30-60 s to wake up,
+# so give the first connection (and each call) plenty of time.
+CONNECT_TIMEOUT_S = 90
+
+
+def make_transport() -> StdioTransport | StreamableHttpTransport:
+    """Pick how to reach the server from the environment (.env or platform secrets)."""
+    url = os.getenv("MCP_SERVER_URL")
+    if not url:
+        return StdioTransport(
+            command="uv",
+            args=["run", "python", "-m", "ai_learning_10dec.server"],
+            cwd=str(PROJECT_ROOT),  # so .env and the packages are found
+        )
+
+    api_key = os.getenv("MCP_API_KEY")
+    if not api_key:
+        raise RuntimeError("MCP_SERVER_URL is set, so MCP_API_KEY is needed to call the server.")
+    return StreamableHttpTransport(url, auth=api_key)  # a string = Bearer token
+
+
+SERVER = make_transport()
+SERVER_LABEL = os.getenv("MCP_SERVER_URL") or "local server.py (stdio)"  # never shows the key
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -122,10 +148,11 @@ async def run_agent(
     console.print_run_header(task, run_id)
 
     # ONE MCP session for the whole run: the server starts once, stops at the end
-    async with Client(SERVER) as mcp:
+    async with Client(SERVER, init_timeout=CONNECT_TIMEOUT_S, timeout=CONNECT_TIMEOUT_S) as mcp:
         # 1. LIST the server's tools, 2. CONVERT them for the LLM
         mcp_tools = await mcp.list_tools()
         llm_tools = [mcp_tool_to_llm_tool(t) for t in mcp_tools]
+        print(f"MCP server: {SERVER_LABEL}", flush=True)
         print(f"MCP tools: {', '.join(t.name for t in mcp_tools)}", flush=True)
 
         messages: list[dict[str, Any]] = [

@@ -1,4 +1,4 @@
-"""Day 4 – Task 1: our lending tools as an MCP server (FastMCP, stdio).
+"""Day 4 – Task 1: our lending tools as an MCP server (FastMCP, stdio or HTTP).
 
 WHAT THIS FILE DOES
     It puts our 6 existing tools behind MCP, so ANY MCP app (MCP Inspector,
@@ -16,15 +16,22 @@ STDIO
     The app starts this file as a child process and talks to it through
     stdin/stdout. So NEVER use print() here: stdout is the message channel.
 
+HTTP (Day 5: deployment)
+    With MCP_TRANSPORT=http the server runs as a web service instead, with
+    its MCP endpoint at /mcp. This is how it runs on Render.
+
 RUN (it waits for a client; press Ctrl+C to stop)
-    uv run python -m ai_learning_10dec.server
+    uv run python -m ai_learning_10dec.server                      # stdio
+    MCP_TRANSPORT=http uv run python -m ai_learning_10dec.server   # http://localhost:8000/mcp
 TEST
     uv run python -m ai_learning_10dec.check_server
 """
 
+import os
 from typing import Annotated, Any, Literal
 
 from fastmcp import FastMCP
+from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from pydantic import Field
 
 from ai_learning_8dec import tools                    # Day 2 tools
@@ -34,7 +41,26 @@ from ai_learning_9dec import hard_rules, retrieve     # Day 3 tools
 # ---------------------------------------------------------------------------
 # Step 1: create the server
 # ---------------------------------------------------------------------------
-mcp = FastMCP("sme-lending")  # this name shows up in Inspector / Claude Desktop
+TRANSPORT = os.getenv("MCP_TRANSPORT", "stdio")  # "stdio" (local) or "http" (Render)
+
+
+def build_auth() -> StaticTokenVerifier | None:
+    """Over HTTP, only clients that send our API key may use the tools.
+
+    Clients send:  Authorization: Bearer <MCP_API_KEY>
+    stdio needs no key: only a program on this same machine can start it.
+    """
+    if TRANSPORT != "http":
+        return None
+    api_key = os.getenv("MCP_API_KEY")
+    if not api_key:
+        # Refuse to start rather than run a PUBLIC server without protection
+        raise RuntimeError("MCP_API_KEY is not set. It is required when MCP_TRANSPORT=http.")
+    return StaticTokenVerifier(tokens={api_key: {"client_id": "sme-lending-app", "scopes": []}})
+
+
+# The name shows up in Inspector / Claude Desktop
+mcp = FastMCP("sme-lending", auth=build_auth())
 
 
 # ---------------------------------------------------------------------------
@@ -159,7 +185,18 @@ def draft_credit_memo(
 
 
 # ---------------------------------------------------------------------------
-# Step 4: start the server (stdio is the default transport)
+# Step 4: start the server
+#   stdio (default) -> Claude Desktop, MCP Inspector, our local agent
+#   http            -> Render (public URL): set MCP_TRANSPORT=http
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    mcp.run(show_banner=False)  # no big FastMCP logo on startup
+    if TRANSPORT == "http":
+        port = int(os.getenv("PORT", "8000"))  # Render sets PORT itself
+        mcp.run(
+            transport="http",
+            host="0.0.0.0",  # accept connections from outside (needed on Render)
+            port=port,
+            show_banner=False,
+        )
+    else:
+        mcp.run(show_banner=False)  # stdio, as before; no big FastMCP logo
