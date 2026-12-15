@@ -23,3 +23,8 @@ ai-learning-7dec = "ai_learning_7dec:main"
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+# Ship ALL our packages when the project is installed (Render / Streamlit Cloud),
+# not only the one that matches the project name (ai_learning_7dec).
+[tool.uv.build-backend]
+module-name = ["ai_learning_7dec", "ai_learning_8dec", "ai_learning_9dec", "ai_learning_10dec", "ai_learning_11dec"]
