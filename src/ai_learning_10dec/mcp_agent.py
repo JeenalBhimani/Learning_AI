@@ -1,0 +1,214 @@
+"""Day 4 - Task 3: the agent as an MCP CLIENT.
+
+Same agent loop as Day 2 (ai_learning_8dec/agent.py), with ONE big difference:
+the agent no longer imports the tools. It talks to our MCP server instead.
+
+    Day 2:   agent.py ──────────────► registry.py ──► tools
+    Day 4:   mcp_agent.py ──MCP──► server.py ──► tools
+             Claude Desktop ──MCP──┘   (the same server, the same guardrails)
+
+The three changes:
+    1. LIST    ask the server which tools it has         (client.list_tools)
+    2. CONVERT turn each MCP tool into Gemini's format     (mcp_tool_to_llm_tool)
+    3. ROUTE   send every tool call to the server          (client.call_tool)
+
+Everything else (the prompt, the model, the step limit, the logging and the
+console output) is unchanged, so both agents should give the same answers.
+
+Run from the project folder:
+    uv run python -m ai_learning_10dec.mcp_agent
+"""
+
+import asyncio
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+from mcp.types import CallToolResult, TextContent, Tool
+
+from ai_learning_7dec import MODEL, client as llm
+from ai_learning_8dec import console
+from ai_learning_8dec.config import MAX_AGENT_STEPS
+from ai_learning_8dec.prompts import SYSTEM_PROMPT
+from ai_learning_8dec.registry import _clean_schema, parse_arguments
+from ai_learning_8dec.tracing import log_step, ms_since
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Step 1: how to start our MCP server (same command Claude Desktop uses)
+# ─────────────────────────────────────────────────────────────────────────────
+PROJECT_ROOT = Path(__file__).resolve().parents[2]  # .../AI LEARNING 7DEC
+
+SERVER = StdioTransport(
+    command="uv",
+    args=["run", "python", "-m", "ai_learning_10dec.server"],
+    cwd=str(PROJECT_ROOT),  # so .env and the packages are found
+)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Step 2: CONVERT an MCP tool into the format the LLM understands
+# ─────────────────────────────────────────────────────────────────────────────
+def mcp_tool_to_llm_tool(tool: Tool) -> dict[str, Any]:
+    """MCP tool  ->  OpenAI-style tool definition (what Gemini reads).
+
+    MCP gives:     name, description, input_schema (a JSON schema)
+    Gemini wants:  {"type": "function", "function": {name, description, parameters}}
+
+    _clean_schema (from Day 2) removes keys Gemini rejects, such as "title",
+    "default" and "additionalProperties", and simplifies Optional fields.
+    """
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": _clean_schema(tool.input_schema),
+        },
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Step 3: ROUTE one tool call through MCP (never crashes the agent)
+# ─────────────────────────────────────────────────────────────────────────────
+def _result_text(result: CallToolResult) -> str:
+    """Join the text parts of an MCP result (used for error messages)."""
+    return " ".join(part.text for part in result.content if isinstance(part, TextContent))
+
+
+async def call_mcp_tool(mcp: Client, name: str, raw_arguments: str | None) -> dict[str, Any]:
+    """Run ONE tool on the MCP server. Always returns a dict; never raises.
+
+    Like run_tool() on Day 2: every problem comes back as {"error": "..."},
+    so the model can read it, fix its input and try again.
+    """
+    # The model sends arguments as a JSON STRING; MCP wants a dict
+    try:
+        args = json.loads(raw_arguments or "{}")
+    except json.JSONDecodeError:
+        return {"error": f"Arguments for {name} are not valid JSON: {raw_arguments}"}
+    if not isinstance(args, dict):
+        return {"error": f"Arguments for {name} must be a JSON object."}
+
+    try:
+        # raise_on_error=False: a bad input comes back as a result, not an exception
+        result = await mcp.call_tool(name, args, raise_on_error=False)
+    except Exception as exc:  # noqa: BLE001 -- server crashed / connection lost
+        return {"error": f"{name} failed over MCP: {type(exc).__name__}: {exc}"}
+
+    # The server refused the call (validation error, unknown tool, tool crashed)
+    if result.is_error:
+        return {"error": _result_text(result) or f"{name} failed on the MCP server."}
+
+    # Success: our tools return dicts, which FastMCP gives back as structured data
+    if isinstance(result.structured_content, dict):
+        return result.structured_content
+    return {"result": _result_text(result)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Step 4: the agent loop (same as Day 2, but async and talking to MCP)
+# ─────────────────────────────────────────────────────────────────────────────
+async def run_agent(
+    task: str,
+    application_id: int | None = None,
+    max_steps: int = MAX_AGENT_STEPS,
+) -> dict[str, Any]:
+    """Run the agent on one task and return {run_id, steps, answer[, error]}."""
+    run_id = str(uuid.uuid4())  # groups all steps of this run in agent_logs
+    console.print_run_header(task, run_id)
+
+    # ONE MCP session for the whole run: the server starts once, stops at the end
+    async with Client(SERVER) as mcp:
+        # 1. LIST the server's tools, 2. CONVERT them for the LLM
+        mcp_tools = await mcp.list_tools()
+        llm_tools = [mcp_tool_to_llm_tool(t) for t in mcp_tools]
+        print(f"MCP tools: {', '.join(t.name for t in mcp_tools)}", flush=True)
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": task},
+        ]
+
+        for step in range(1, max_steps + 1):
+            model_start = time.perf_counter()
+            response = llm.chat.completions.create(
+                model=MODEL,
+                messages=messages,
+                tools=llm_tools,  # <- from the MCP server, not registry.py
+                temperature=0,
+            )
+            model_ms = ms_since(model_start)
+            msg = response.choices[0].message
+            tokens = response.usage.total_tokens if response.usage else None
+            console.print_step(step, max_steps, tokens, model_ms)
+
+            # No tool requested -> this is the final answer
+            if not msg.tool_calls:
+                answer = (msg.content or "").strip()
+                console.print_final_answer(answer)
+                log_step(
+                    run_id=run_id,
+                    application_id=application_id,
+                    step=step,
+                    tool_name="final_answer",
+                    input_data={"task": task, "via": "mcp"},
+                    output_data={"answer": answer},
+                    tokens=tokens,
+                    duration_ms=model_ms,
+                )
+                return {"run_id": run_id, "steps": step, "answer": answer}
+
+            # Keep the model's tool request in the history (its working memory)
+            messages.append(msg.model_dump(exclude_none=True))
+
+            for i, call in enumerate(msg.tool_calls):
+                name, arguments = call.function.name, call.function.arguments
+                console.print_tool_call(name, arguments)
+
+                # 3. ROUTE the call through MCP (was: run_tool(name, arguments))
+                tool_start = time.perf_counter()
+                result = await call_mcp_tool(mcp, name, arguments)
+                tool_ms = ms_since(tool_start)
+                console.print_tool_result(result, tool_ms)
+
+                is_first = i == 0  # tokens belong to the model call: log them once
+                log_step(
+                    run_id=run_id,
+                    application_id=application_id,
+                    step=step,
+                    tool_name=name,
+                    input_data=parse_arguments(arguments),
+                    output_data=result,
+                    tokens=tokens if is_first else None,
+                    duration_ms=(model_ms if is_first else 0) + tool_ms,
+                )
+
+                # Errors go back as a normal tool result so the model can recover
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)}
+                )
+
+    # Hit the step cap without a final answer -- stop instead of looping forever
+    error = f"No final answer after {max_steps} steps."
+    console.print_warning(f"Stopped: {error}")
+    log_step(
+        run_id=run_id,
+        application_id=application_id,
+        step=max_steps,
+        tool_name="step_limit_reached",
+        input_data={"task": task, "via": "mcp"},
+        output_data={"error": error},
+        tokens=None,
+        duration_ms=0,
+    )
+    return {"run_id": run_id, "steps": max_steps, "answer": None, "error": error}
+
+
+if __name__ == "__main__":
+    asyncio.run(
+        run_agent("Assess application 207 and draft a credit memo.", application_id=207)
+    )
