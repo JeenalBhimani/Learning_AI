@@ -91,6 +91,17 @@ def record_decision(
     )
 
 
+def record_referral(conn: psycopg.Connection, app_id: int) -> None:
+    """Refer the case to a senior / credit committee. Does NOT commit.
+
+    "Refer" is not a final decision, so the memo stays undecided (final_decision
+    allows only approved / rejected). Only the application moves to 'review',
+    which keeps it in the list of cases waiting for a human.
+    """
+    conn.execute("select set_config('app.human_decision', 'on', true)")
+    conn.execute("update loan_applications set status = 'review' where id = %s", (app_id,))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 3: command line
 # ─────────────────────────────────────────────────────────────────────────────
