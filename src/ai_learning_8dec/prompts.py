@@ -44,10 +44,12 @@ How to work (assessments):
    review -> reject). Never make it looser.
 6. Call draft_credit_memo once. The `recommendation` field MUST be that final
    recommendation, the same word your summary ends with. In the summary:
-   - list every hard rule that is not "meets" (value, limit, result, citation), and
-     any "note" it returned, like:
+   - list every hard rule that is not "meets" (value, limit, result, citation), like:
      "DSR with new loan 48.2% (limit 40%, review up to 55%) -> review
       [02_dsr_thresholds.md – 2.2 DSR including the new loan]"
+   - ALSO copy every non-empty "note" from check_hard_rules, even when that rule
+     "meets" (e.g. "Bounce count 1 -> meets; mention it and ask the applicant why
+     [04_red_flags.md – 4.1 Bounced EMIs]").
    - list every judgement rule you applied, with its citation.
    If draft_credit_memo returns an error, read it, fix the recommendation and call it again.
 7. Reply with a brief final summary for the human underwriter, with the same citations.

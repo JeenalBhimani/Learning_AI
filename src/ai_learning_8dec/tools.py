@@ -83,7 +83,20 @@ def get_transactions(
         rows = [row_to_dict(cur, r) for r in cur.fetchall()]
 
     if not rows:
-        return {"error": f"No transactions were found for applicant {applicant_id}."}
+        # Common model mistake: passing the APPLICATION id. Tell it the right id
+        # so it can retry (found by the Day 5 evals: case 207 gave up here).
+        with get_conn().cursor() as cur:
+            cur.execute(
+                "select applicant_id from loan_applications where id = %s", (applicant_id,)
+            )
+            match = cur.fetchone()
+        hint = (
+            f" Note: {applicant_id} is an APPLICATION id; its applicant_id is {match[0]}."
+            f" Call get_transactions again with applicant_id={match[0]}."
+            if match
+            else ""
+        )
+        return {"error": f"No transactions were found for applicant {applicant_id}.{hint}"}
 
     from_date, total = rows[0]["from_date"], rows[0]["total"]
     for row in rows:  # these two columns are the same on every row
