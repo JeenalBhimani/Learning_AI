@@ -15,6 +15,7 @@ import contextlib
 import io
 import re
 import time
+from datetime import timedelta, timezone
 
 import openai
 import psycopg
@@ -23,6 +24,10 @@ import streamlit as st
 from ai_learning_8dec.db import connect, get_conn
 from ai_learning_10dec.decide import record_decision, record_referral
 from ai_learning_10dec.mcp_agent import run_agent
+
+# Times are stored in UTC. Show them in India time, wherever the app runs
+# (Streamlit Cloud's servers use UTC). India has no daylight saving, so a fixed offset is exact.
+LOCAL_TZ = timezone(timedelta(hours=5, minutes=30), "IST")
 
 st.set_page_config(page_title="SME Loan Underwriting", page_icon="🏦", layout="wide")
 st.title("SME Loan Underwriting Assistant")
@@ -56,16 +61,19 @@ if not applications:
     st.warning("No loan applications found. Run the Day 2 seed script first.")
     st.stop()  # nothing else on the page makes sense without applications
 
+# The dropdown stores only the id; we always look the application up in the
+# freshly loaded list, so the status shown is never a stale copy from before a decision.
+by_id = {app["id"]: app for app in applications}
+
 with st.sidebar:
     st.header("Application")
-    chosen = st.selectbox(
+    application_id: int = st.selectbox(  # Step 3 (Assess button) uses this
         "Pick an application",
-        options=applications,
-        format_func=label,  # what the user sees; `chosen` is still the full dict
+        options=list(by_id),
+        format_func=lambda app_id: label(by_id[app_id]),  # what the user sees
     )
+    chosen = by_id[application_id]
     st.caption(f"Industry: {chosen['industry']}  ·  Status: {chosen['status']}")
-
-application_id: int = chosen["id"]  # Step 3 (Assess button) uses this
 
 
 # ---------------------------------------------------------------------------
@@ -281,8 +289,8 @@ def show_memo(memo: dict) -> None:
                 st.markdown(f"- {citation.strip('[]')}")
         else:
             st.warning("No policy citations found in this memo.")
-        drafted = memo["created_at"].astimezone()  # database stores UTC; show local time
-        st.caption(f"Drafted {drafted:%d %b %Y, %H:%M}")
+        drafted = memo["created_at"].astimezone(LOCAL_TZ)  # database stores UTC
+        st.caption(f"Drafted {drafted:%d %b %Y, %H:%M} IST")
 
 
 st.markdown("### Credit memo (AI draft)")
@@ -426,10 +434,10 @@ if flash := st.session_state.pop("flash", None):
     st.success(flash)
 
 if memo["final_decision"]:  # already decided: decisions are final (audit trail)
-    decided = memo["decided_at"].astimezone()
+    decided = memo["decided_at"].astimezone(LOCAL_TZ)
     BADGE[{"approved": "approve", "rejected": "reject"}[memo["final_decision"]]](
         f"Final decision: **{memo['final_decision'].upper()}** by **{memo['decided_by']}** "
-        f"on {decided:%d %b %Y, %H:%M}. Decisions are final and cannot be changed."
+        f"on {decided:%d %b %Y, %H:%M} IST. Decisions are final and cannot be changed."
     )
     st.stop()
 

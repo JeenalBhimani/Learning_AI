@@ -1,0 +1,52 @@
+# Day 5 – Task 4: run the agent evals automatically (regression testing).
+#
+# On every push that changes the agent's code, GitHub starts a fresh Linux
+# machine, installs the project and runs the 12 eval cases. run_evals.py exits
+# with an error when fewer than 10 pass, so the commit gets a red ❌.
+#
+# Secrets come from: GitHub repo → Settings → Secrets and variables → Actions.
+# They are never written in this file or in the repo.
+
+name: Agent evals
+
+on:
+  push:
+    branches: [Main]
+    # Only when something that can change the agent's answers changes.
+    # (Saves the Gemini free-tier quota: a full run is about 12 assessments.)
+    paths:
+      - "src/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/evals.yml"
+  workflow_dispatch: # also allow a manual run: Actions tab → Agent evals → Run workflow
+
+# Never run two eval jobs at once: they share the Gemini quota and the database.
+concurrency:
+  group: agent-evals
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25 # about 5 min normally, longer with rate-limit waits
+
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_BASE_URL: ${{ secrets.GEMINI_BASE_URL }}
+      GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      PYTHONUNBUFFERED: "1" # print the results table as it is produced
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install Python 3.12 and the project (exact versions from uv.lock)
+        run: uv sync --frozen
+
+      - name: Run the 12 eval cases (fails if fewer than 10 pass)
+        run: uv run python -m ai_learning_11dec.run_evals

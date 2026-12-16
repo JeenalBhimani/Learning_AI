@@ -54,6 +54,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]  # .../AI LEARNING 7DEC
 # so give the first connection (and each call) plenty of time.
 CONNECT_TIMEOUT_S = 90
 
+# What server.py needs. NOT MCP_TRANSPORT: the child we start must always use stdio.
+SERVER_ENV_KEYS = ("DATABASE_URL", "GEMINI_API_KEY", "GEMINI_BASE_URL", "GEMINI_MODEL")
+
 
 def make_transport() -> StdioTransport | StreamableHttpTransport:
     """Pick how to reach the server from the environment (.env or platform secrets)."""
@@ -63,6 +66,9 @@ def make_transport() -> StdioTransport | StreamableHttpTransport:
             command="uv",
             args=["run", "python", "-m", "ai_learning_10dec.server"],
             cwd=str(PROJECT_ROOT),  # so .env and the packages are found
+            # A stdio server inherits only a few safe variables (PATH, HOME...).
+            # Where there is no .env (GitHub Actions), pass it the settings it needs.
+            env={key: os.environ[key] for key in SERVER_ENV_KEYS if key in os.environ},
         )
 
     api_key = os.getenv("MCP_API_KEY")
