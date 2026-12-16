@@ -117,3 +117,22 @@
 - Good error messages are a fix: telling the model *how* to recover worked better than adding more prompt rules.
 
 **Cost and latency** (from `agent_logs`): about 20,000 tokens, 16 s and 5.6 tool calls per assessment. A full eval takes about 5 minutes, including rate-limit waits on the Gemini free tier.
+
+## Extra: "Ask the agent" chat (`ask.py`, `check_ask.py`)
+
+1. **What it is**: in the app, View → 💬 Ask the agent. The underwriter asks about the selected customer ("Which documents should they submit?") and the same MCP agent answers from the tools, with citations. It is **task type C** in the prompt: call only the tools needed, no memo, no decision, only this customer.
+2. **Limits in code, not only in the prompt** (`guard_call()` in `mcp_agent.py`):
+   - `allowed_tools`: chat gets 5 read tools, so the model never sees `draft_credit_memo`.
+   - `scope`: any tool call with another `application_id` / `applicant_id` is refused with an error the model can read.
+   - An assessment passes neither, so it behaves exactly as before.
+3. **Memory**: the last 3 questions and answers are sent as `history`, so "And is that within policy?" works. Each customer has their own chat (`st.session_state["chats"]`).
+4. **Tests**: 7 questions, each checked for the right facts, no memo written, and no other customer read. **7/7 passed, 0 memos.** They also run in GitHub Actions after the evals.
+
+**What broke:**
+- **The local agent couldn't connect to the MCP server.** `.env` had `MCP_TRANSPORT=http` (from setting up Render), so the server started by the agent ran as a web server instead of stdio. This also broke the local Assess button and evals. Fixed by forcing `MCP_TRANSPORT=stdio` for the child process; `load_dotenv` never overrides a variable that is already set.
+- **The "other customer" question never reached the code guard**: the model refused by itself. So the guard is also tested directly (other application id, other applicant id, the memo tool → all refused).
+
+**Lessons:**
+- The same agent can serve two jobs (assess and chat); the difference is which tools it gets and which ids it may use.
+- A read-only chat is the safe default: questions should never change data.
+- Each question costs about 10–20 s and 5,000–15,000 tokens, because the agent looks the data up fresh.

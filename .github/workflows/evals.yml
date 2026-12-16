@@ -29,7 +29,7 @@ concurrency:
 jobs:
   evals:
     runs-on: ubuntu-latest
-    timeout-minutes: 25 # about 5 min normally, longer with rate-limit waits
+    timeout-minutes: 30 # about 8 min normally (evals + chat checks), longer with rate-limit waits
 
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -50,3 +50,10 @@ jobs:
 
       - name: Run the 12 eval cases (fails if fewer than 10 pass)
         run: uv run python -m ai_learning_11dec.run_evals
+
+      # "Ask the agent" chat: 7 questions incl. an attack, another customer and a
+      # follow-up. Fails if an answer is wrong, a memo is written, or another
+      # customer's data is read. Runs even if the evals failed, to see both results.
+      - name: Run the 7 "Ask the agent" checks
+        if: ${{ !cancelled() }}
+        run: uv run python -m ai_learning_11dec.check_ask

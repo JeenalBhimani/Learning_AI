@@ -24,6 +24,7 @@ import streamlit as st
 from ai_learning_8dec.db import connect, get_conn
 from ai_learning_10dec.decide import record_decision, record_referral
 from ai_learning_10dec.mcp_agent import run_agent
+from ai_learning_11dec.ask import ask_agent, tools_used
 
 # Times are stored in UTC. Show them in India time, wherever the app runs
 # (Streamlit Cloud's servers use UTC). India has no daylight saving, so a fixed offset is exact.
@@ -74,6 +75,89 @@ with st.sidebar:
     )
     chosen = by_id[application_id]
     st.caption(f"Industry: {chosen['industry']}  ·  Status: {chosen['status']}")
+    ASK_VIEW = "💬 Ask the agent"
+    view = st.radio("View", ["📋 Assessment", ASK_VIEW], horizontal=True, key="view")
+
+
+# ---------------------------------------------------------------------------
+# Day 5 extra: "Ask the agent" – questions about the selected customer
+# ---------------------------------------------------------------------------
+# Same MCP agent, but READ-ONLY and limited to this customer (enforced in code
+# by ask.py / mcp_agent.guard_call): it cannot draft memos or make decisions.
+SUGGESTED_QUESTIONS = [
+    "What are the main risks for this customer?",
+    "How many bounced EMIs are there, and what does the policy say?",
+    "What is the DSR with the new loan, and is it within policy?",
+    "Which documents should this applicant submit?",
+]
+
+
+@st.cache_data  # a finished run never changes
+def cached_tools_used(run_id: str) -> list[dict]:
+    return tools_used(run_id)
+
+
+def show_tools_used(turn: dict) -> None:
+    """Small expander under an answer: which tools the agent used, and how long it took."""
+    calls = cached_tools_used(turn["run_id"])
+    with st.expander(f"🔧 {len(calls)} tool call(s) · {turn['seconds']} s"):
+        for call in calls:
+            args = ", ".join(f"{k}={v}" for k, v in call["input"].items())
+            line = f"`{call['tool']}`({args})"
+            st.markdown(f"- {line}  ❌ {call['error']}" if call["error"] else f"- {line}")
+        st.caption(f"run_id: `{turn['run_id']}`")
+
+
+if view == ASK_VIEW:
+    st.subheader(f"💬 Ask about application {application_id} – {chosen['business_name']}")
+    st.caption(
+        "Answers come from the same tools as the assessment, with policy citations. "
+        "The chat can only **read** this customer's data: it cannot draft memos or decide."
+    )
+
+    # One conversation per application, kept between clicks
+    chats: dict[int, list[dict]] = st.session_state.setdefault("chats", {})
+    chat = chats.setdefault(application_id, [])
+
+    picked = None
+    if not chat:  # a new conversation: offer some starting questions
+        st.markdown("**Try a question:**")
+        cols = st.columns(2)
+        for i, suggestion in enumerate(SUGGESTED_QUESTIONS):
+            if cols[i % 2].button(suggestion, key=f"suggest_{i}", width="stretch"):
+                picked = suggestion
+    elif st.sidebar.button("🧹 Clear this chat", width="stretch"):
+        chat.clear()
+        st.rerun()
+
+    for turn in chat:  # the conversation so far
+        with st.chat_message(turn["role"]):
+            st.markdown(turn["content"])
+            if turn.get("run_id"):
+                show_tools_used(turn)
+
+    question = st.chat_input("Ask about this customer, e.g. “Why is the DSR a problem?”") or picked
+    if question:
+        with st.chat_message("user"):
+            st.markdown(question)
+        history = [{"role": t["role"], "content": t["content"]} for t in chat]
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("The agent is looking it up (10–40 s)…"):
+                    reply = ask_agent(application_id, question, history)
+            except Exception as exc:  # rate limit, server asleep, ... -> message, not a crash
+                st.error(f"Could not get an answer: {exc}. Wait a moment and try again.")
+                st.stop()
+        chat.append({"role": "user", "content": question})
+        chat.append({
+            "role": "assistant",
+            "content": reply.get("answer") or reply.get("error") or "No answer.",
+            "run_id": reply["run_id"],
+            "seconds": reply["seconds"],
+        })
+        st.rerun()  # redraw the chat with the new answer in it
+
+    st.stop()  # the assessment page below is not shown in this view
 
 
 # ---------------------------------------------------------------------------

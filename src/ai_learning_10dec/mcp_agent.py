@@ -68,7 +68,12 @@ def make_transport() -> StdioTransport | StreamableHttpTransport:
             cwd=str(PROJECT_ROOT),  # so .env and the packages are found
             # A stdio server inherits only a few safe variables (PATH, HOME...).
             # Where there is no .env (GitHub Actions), pass it the settings it needs.
-            env={key: os.environ[key] for key in SERVER_ENV_KEYS if key in os.environ},
+            # MCP_TRANSPORT is forced to stdio: server.py loads .env, and a local
+            # .env with MCP_TRANSPORT=http (for testing Render settings) would make
+            # the child start a web server instead and the connection would fail.
+            # load_dotenv never overrides a variable that is already set.
+            env={key: os.environ[key] for key in SERVER_ENV_KEYS if key in os.environ}
+            | {"MCP_TRANSPORT": "stdio"},
         )
 
     api_key = os.getenv("MCP_API_KEY")
@@ -142,27 +147,65 @@ async def call_mcp_tool(mcp: Client, name: str, raw_arguments: str | None) -> di
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Step 3b (Day 5 "Ask the agent"): limits enforced in CODE, not only in the prompt
+# ─────────────────────────────────────────────────────────────────────────────
+def guard_call(
+    name: str, raw_arguments: str | None, allowed_tools: set[str] | None, scope: dict[str, int] | None
+) -> dict[str, Any] | None:
+    """Return {"error": ...} if this call is not allowed, else None.
+
+    allowed_tools  only these tools may run (e.g. no draft_credit_memo in chat)
+    scope          the ids the agent may look at, e.g. {"application_id": 207,
+                   "applicant_id": 7}: the chat cannot read another customer
+    """
+    if allowed_tools is not None and name not in allowed_tools:
+        return {"error": f"{name} is not available here. Only: {', '.join(sorted(allowed_tools))}."}
+    if scope:
+        args = parse_arguments(raw_arguments)
+        for key, allowed in scope.items():
+            if key in args and args[key] != allowed:
+                ids = ", ".join(f"{k}={v}" for k, v in scope.items())
+                return {"error": f"Only the selected customer can be used here ({ids})."}
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Step 4: the agent loop (same as Day 2, but async and talking to MCP)
 # ─────────────────────────────────────────────────────────────────────────────
 async def run_agent(
     task: str,
     application_id: int | None = None,
     max_steps: int = MAX_AGENT_STEPS,
+    *,
+    history: list[dict[str, str]] | None = None,
+    allowed_tools: set[str] | None = None,
+    scope: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Run the agent on one task and return {run_id, steps, answer[, error]}."""
+    """Run the agent on one task and return {run_id, steps, answer[, error]}.
+
+    The keyword-only options are used by "Ask the agent" (ai_learning_11dec/ask.py):
+        history        earlier chat turns [{"role": "user"|"assistant", "content": ...}]
+        allowed_tools  tool names the model may see and call (None = all)
+        scope          ids the tools may be called with (None = any)
+    An assessment passes none of them, so it works exactly as before.
+    """
     run_id = str(uuid.uuid4())  # groups all steps of this run in agent_logs
     console.print_run_header(task, run_id)
+    mode = "ask" if allowed_tools is not None else "assess"
 
     # ONE MCP session for the whole run: the server starts once, stops at the end
     async with Client(SERVER, init_timeout=CONNECT_TIMEOUT_S, timeout=CONNECT_TIMEOUT_S) as mcp:
         # 1. LIST the server's tools, 2. CONVERT them for the LLM
         mcp_tools = await mcp.list_tools()
+        if allowed_tools is not None:  # the model never even sees the other tools
+            mcp_tools = [t for t in mcp_tools if t.name in allowed_tools]
         llm_tools = [mcp_tool_to_llm_tool(t) for t in mcp_tools]
         print(f"MCP server: {SERVER_LABEL}", flush=True)
         print(f"MCP tools: {', '.join(t.name for t in mcp_tools)}", flush=True)
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
+            *(history or []),  # earlier questions and answers (text only)
             {"role": "user", "content": task},
         ]
 
@@ -188,7 +231,7 @@ async def run_agent(
                     application_id=application_id,
                     step=step,
                     tool_name="final_answer",
-                    input_data={"task": task, "via": "mcp"},
+                    input_data={"task": task, "via": "mcp", "mode": mode},
                     output_data={"answer": answer},
                     tokens=tokens,
                     duration_ms=model_ms,
@@ -204,7 +247,8 @@ async def run_agent(
 
                 # 3. ROUTE the call through MCP (was: run_tool(name, arguments))
                 tool_start = time.perf_counter()
-                result = await call_mcp_tool(mcp, name, arguments)
+                blocked = guard_call(name, arguments, allowed_tools, scope)
+                result = blocked or await call_mcp_tool(mcp, name, arguments)
                 tool_ms = ms_since(tool_start)
                 console.print_tool_result(result, tool_ms)
 
@@ -233,7 +277,7 @@ async def run_agent(
         application_id=application_id,
         step=max_steps,
         tool_name="step_limit_reached",
-        input_data={"task": task, "via": "mcp"},
+        input_data={"task": task, "via": "mcp", "mode": mode},
         output_data={"error": error},
         tokens=None,
         duration_ms=0,
