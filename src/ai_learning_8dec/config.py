@@ -13,7 +13,7 @@ load_dotenv()
 DATABASE_URL: str | None = os.getenv("DATABASE_URL")
 
 # Agent loop
-MAX_AGENT_STEPS = 8  # hard cap on model calls per run, so the loop can never run forever
+MAX_AGENT_STEPS = 12  # hard cap on model calls per run, so the loop can never run forever
 
 # Tool limits
 MAX_TXN_MONTHS = 6  # the seed script creates exactly 6 months of data
